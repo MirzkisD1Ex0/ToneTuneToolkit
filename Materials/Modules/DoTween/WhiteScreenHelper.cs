@@ -1,7 +1,3 @@
-/// <summary>
-/// Copyright (c) 2026 MirzkisD1Ex0 All rights reserved.
-/// Code Version 1.6.1
-/// </summary>
 using System.Collections;
 using System.Collections.Generic;
 using DG.Tweening;
@@ -12,9 +8,9 @@ public class WhiteScreenHelper : SingletonMaster<WhiteScreenHelper>
 {
   private static CanvasGroup cg;
 
-  private const float flashUpDuration = 0.08f; // 亮起时长（要"快"）
+  private const float flashUpDuration = 0.2f; // 亮起时长（要"快"）
   private const float flashPeakAlpha = 0.66f; // 白闪峰值
-  private const float flashDecayDuration = 0.32f; // 回落时长（要"慢"）
+  private const float flashDecayDuration = 0.3f; // 回落时长（要"慢"）
 
   // ==================================================
 

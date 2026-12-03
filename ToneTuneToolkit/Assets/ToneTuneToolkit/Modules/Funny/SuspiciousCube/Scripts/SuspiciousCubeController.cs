@@ -3,6 +3,7 @@
 /// Code Version 1.6.1
 /// </summary>
 
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ToneTuneToolkit.Funny
@@ -33,12 +34,30 @@ namespace ToneTuneToolkit.Funny
     private float timeSinceLastDirectionChange;
     private AnimationCurve currentCurve;
 
+    [Header("旋转开关")]
+    [SerializeField] private bool isRotating = true;
+    [SerializeField] private float returnToDefaultDuration = 1f;
+
+    private bool isReturningToDefault;
+    private Quaternion returnStartRotation;
+    private float returnElapsedTime;
+
     // ==================================================
 
     private void Start() => Init();
 
     private void Update()
     {
+      // 回归默认旋转动画进行中
+      if (isReturningToDefault)
+      {
+        UpdateReturnToDefault();
+        return;
+      }
+
+      // 未启用旋转时跳过所有逻辑
+      if (!isRotating) { return; }
+
       // 更新时间
       timeSinceLastDirectionChange += Time.deltaTime;
 
@@ -72,8 +91,10 @@ namespace ToneTuneToolkit.Funny
       }
     }
 
+#if UNITY_EDITOR
     private void OnGUI() => DEBUG_ShowInfo();
     private void OnDrawGizmos() => DEBUG_DrawGizmo();
+#endif
     private void OnDestroy() => UnInit();
 
     // ==================================================
@@ -82,6 +103,9 @@ namespace ToneTuneToolkit.Funny
     {
       // 初始化随机曲线数组（如果没有手动赋值）
       if (randomCurves == null || randomCurves.Length == 0) { SetDefaultCurves(); }
+
+      // 钳制换向间隔，避免 0 或负值导致每帧重生成目标
+      directionChangeInterval = Mathf.Max(0.1f, directionChangeInterval);
 
       // 初始化旋转速度
       GenerateNewRotationTarget();
@@ -94,6 +118,7 @@ namespace ToneTuneToolkit.Funny
       // Wireframe
       meshFilter = GetComponent<MeshFilter>();
       CreateLineMaterial();
+      CacheWireframeData();
 
       // 隐藏原来的网格渲染器
       MeshRenderer originalRenderer = GetComponent<MeshRenderer>();
@@ -210,6 +235,50 @@ namespace ToneTuneToolkit.Funny
     }
 
     // ==================================================
+
+    // ==================================================
+    /// <summary>
+    /// Switch rotation on/off.
+    /// true  : cancel the return-to-default animation and start rotating again.
+    /// false : zero the speeds and smoothly rotate back to (0, 0, 0) over returnToDefaultDuration seconds.
+    /// </summary>
+    public void SwitchRotate(bool value)
+    {
+      isRotating = value;
+
+      if (value)
+      {
+        isReturningToDefault = false;
+        RegenerateTarget();
+      }
+      else
+      {
+        currentRotationSpeed = Vector3.zero;
+        targetRotationSpeed = Vector3.zero;
+        previousRotationSpeed = Vector3.zero;
+
+        returnStartRotation = transform.localRotation;
+        returnElapsedTime = 0f;
+        isReturningToDefault = true;
+      }
+    }
+
+    // Animate the rotation back to identity over returnToDefaultDuration, driven from Update().
+    private void UpdateReturnToDefault()
+    {
+      returnElapsedTime += Time.deltaTime;
+      float t = Mathf.Clamp01(returnElapsedTime / returnToDefaultDuration);
+
+      // Smooth-step easing; snap exactly to identity at the end to remove float residue.
+      transform.localRotation = Quaternion.Slerp(returnStartRotation, Quaternion.identity, Mathf.SmoothStep(0f, 1f, t));
+
+      if (t >= 1f)
+      {
+        transform.localRotation = Quaternion.identity;
+        isReturningToDefault = false;
+      }
+    }
+
     #region Wireframe
 
     [Header("线框设置")]
@@ -226,12 +295,45 @@ namespace ToneTuneToolkit.Funny
       lineMaterial.hideFlags = HideFlags.HideAndDontSave;
     }
 
+
+    // Pre-computed unique edge endpoints; built once in Init, replayed every frame with zero allocation.
+    private Vector3[] cachedLinePoints;
+
+    private void CacheWireframeData()
+    {
+      if (meshFilter == null || meshFilter.sharedMesh == null) { return; }
+
+      Vector3[] vertices = meshFilter.sharedMesh.vertices;
+      int[] triangles = meshFilter.sharedMesh.triangles;
+
+      // Shared edges were previously drawn twice (once per adjacent triangle); deduplicate.
+      HashSet<Vector2Int> uniqueEdges = new HashSet<Vector2Int>();
+      List<Vector3> points = new List<Vector3>();
+      for (int i = 0; i < triangles.Length; i += 3)
+      {
+        AddEdge(uniqueEdges, points, vertices, triangles[i], triangles[i + 1]);
+        AddEdge(uniqueEdges, points, vertices, triangles[i + 1], triangles[i + 2]);
+        AddEdge(uniqueEdges, points, vertices, triangles[i + 2], triangles[i]);
+      }
+      cachedLinePoints = points.ToArray();
+    }
+
+    private static void AddEdge(HashSet<Vector2Int> edges, List<Vector3> points, Vector3[] vertices, int a, int b)
+    {
+      // Order the index pair so (a, b) and (b, a) collapse into one edge.
+      Vector2Int key = a < b ? new Vector2Int(a, b) : new Vector2Int(b, a);
+      if (edges.Add(key))
+      {
+        points.Add(vertices[key.x]);
+        points.Add(vertices[key.y]);
+      }
+    }
+
     private void OnRenderObject()
     {
-      if (meshFilter == null || meshFilter.sharedMesh == null)
+      if (cachedLinePoints == null || cachedLinePoints.Length == 0 || lineMaterial == null)
         return;
 
-      // 设置材质
       lineMaterial.SetPass(0);
 
       GL.PushMatrix();
@@ -240,35 +342,20 @@ namespace ToneTuneToolkit.Funny
       GL.Begin(GL.LINES);
       GL.Color(wireframeColor);
 
-      Mesh mesh = meshFilter.sharedMesh;
-      Vector3[] vertices = mesh.vertices;
-      int[] triangles = mesh.triangles;
-
-      // 绘制所有三角形的边
-      for (int i = 0; i < triangles.Length; i += 3)
+      for (int i = 0; i < cachedLinePoints.Length; i += 2)
       {
-        DrawTriangleLine(vertices[triangles[i]], vertices[triangles[i + 1]], vertices[triangles[i + 2]]);
+        GL.Vertex(cachedLinePoints[i]);
+        GL.Vertex(cachedLinePoints[i + 1]);
       }
 
       GL.End();
       GL.PopMatrix();
     }
 
-    private void DrawTriangleLine(Vector3 a, Vector3 b, Vector3 c)
-    {
-      GL.Vertex(a);
-      GL.Vertex(b);
-
-      GL.Vertex(b);
-      GL.Vertex(c);
-
-      GL.Vertex(c);
-      GL.Vertex(a);
-    }
-
     #endregion
     // ==================================================
     #region DEBUG
+#if UNITY_EDITOR
 
     // 在Inspector中显示调试信息
     private void DEBUG_ShowInfo()
@@ -277,6 +364,7 @@ namespace ToneTuneToolkit.Funny
       if (Application.isPlaying)
       {
         GUILayout.BeginArea(new Rect(10, 10, 300, 150));
+        GUILayout.Label($"旋转中: {isRotating} | 回归中: {isReturningToDefault}");
         GUILayout.Label($"当前旋转速度: {currentRotationSpeed}");
         GUILayout.Label($"目标旋转速度: {targetRotationSpeed}");
         GUILayout.Label($"时间进度: {timeSinceLastDirectionChange:F1}/{directionChangeInterval}");
@@ -303,6 +391,7 @@ namespace ToneTuneToolkit.Funny
       }
     }
 
+#endif
     #endregion
   }
 }
